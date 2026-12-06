@@ -323,6 +323,8 @@ func parseID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 // where domain vocabulary becomes HTTP.
 func writeServiceError(w http.ResponseWriter, err error, fallback string) {
 	switch {
+	case errors.Is(err, domain.ErrFileMissing):
+		respondError(w, http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, domain.ErrNotFound):
 		respondError(w, http.StatusNotFound, "not found")
 	case errors.Is(err, domain.ErrConflict):

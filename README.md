@@ -31,7 +31,7 @@ conventions, and `CLAUDE.md` for the full charter.
   A completed appraisal is **frozen**: updates, comparables and report upload are
   rejected with 422.
 - **Reports** live in S3 (Yandex Cloud); only the object key is stored. Uploads
-  use a presigned URL — `internal/storage` is a stub until the S3 SDK is wired.
+  use a presigned URL. The portal confirms the upload before the appraisal can be completed. The shared local Compose stack provides an S3-compatible store.
 - **Idempotency** — the consumer checks `event_id` in Redis and marks it only
   *after* successful processing; a redelivered creation is absorbed by the
   `request_id` UNIQUE constraint.

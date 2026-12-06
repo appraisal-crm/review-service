@@ -39,7 +39,7 @@ type AppraisalRepository interface {
 
 	// Complete flips status in_progress→completed and writes the event to the
 	// outbox in the SAME transaction. completedAt is also the new updated_at.
-	Complete(ctx context.Context, id uuid.UUID, completedAt time.Time, event domain.EventEnvelope) error
+	Complete(ctx context.Context, id uuid.UUID, completedAt, previousUpdatedAt time.Time, event domain.EventEnvelope) error
 
 	// AddComparable inserts a comparable, guarded in SQL so it cannot attach to a
 	// completed appraisal: 0 rows → ErrNotFound (no appraisal) or ErrConflict

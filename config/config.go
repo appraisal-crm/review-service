@@ -8,11 +8,14 @@ import (
 
 // Config holds everything the service reads from the environment.
 type Config struct {
+	RequestServiceURL  string
 	ServerPort         string
 	DatabaseURL        string
 	JWKSUrl            string
 	AllowedOrigins     string
 	S3Endpoint         string
+	S3PublicEndpoint   string
+	S3Region           string
 	S3Bucket           string
 	KafkaBrokers       string
 	OutboxPollInterval time.Duration
@@ -30,11 +33,14 @@ func Load() *Config {
 	}
 
 	return &Config{
+		RequestServiceURL:  getEnv("REQUEST_SERVICE_URL", "http://localhost:8080"),
 		ServerPort:         getEnv("SERVER_PORT", "8084"),
 		DatabaseURL:        dbURL,
 		JWKSUrl:            getEnv("JWKS_URL", "http://localhost:8180/realms/appraisal/protocol/openid-connect/certs"),
 		AllowedOrigins:     getEnv("ALLOWED_ORIGINS", "*"),
-		S3Endpoint:         getEnv("S3_ENDPOINT", "https://storage.yandexcloud.net"),
+		S3Endpoint:         getEnv("S3_ENDPOINT", "http://localhost:9000"),
+		S3PublicEndpoint:   getEnv("S3_PUBLIC_ENDPOINT", getEnv("S3_ENDPOINT", "http://localhost:9000")),
+		S3Region:           getEnv("S3_REGION", "us-east-1"),
 		S3Bucket:           getEnv("S3_BUCKET", "appraisal-reports"),
 		KafkaBrokers:       getEnv("KAFKA_BROKERS", "localhost:9092"),
 		OutboxPollInterval: getDurationEnv("OUTBOX_POLL_INTERVAL", time.Second),

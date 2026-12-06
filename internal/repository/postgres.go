@@ -160,7 +160,7 @@ func (r *postgresRepository) SaveCalculation(ctx context.Context, a *domain.Appr
 	return tx.Commit(ctx)
 }
 
-func (r *postgresRepository) Complete(ctx context.Context, id uuid.UUID, completedAt time.Time, event domain.EventEnvelope) error {
+func (r *postgresRepository) Complete(ctx context.Context, id uuid.UUID, completedAt, previousUpdatedAt time.Time, event domain.EventEnvelope) error {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -172,8 +172,8 @@ func (r *postgresRepository) Complete(ctx context.Context, id uuid.UUID, complet
 	tag, err := tx.Exec(ctx, `
 		UPDATE appraisals
 		SET status = $1, completed_at = $2, updated_at = $2
-		WHERE id = $3 AND status = $4
-	`, domain.StatusCompleted, completedAt, id, domain.StatusInProgress)
+		WHERE id = $3 AND status = $4 AND updated_at = $5
+	`, domain.StatusCompleted, completedAt, id, domain.StatusInProgress, previousUpdatedAt)
 	if err != nil {
 		return err
 	}

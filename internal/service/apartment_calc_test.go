@@ -56,7 +56,7 @@ func (m *formulaMockRepo) SaveCalculation(ctx context.Context, a *domain.Apprais
 	return m.Update(ctx, a, prev)
 }
 
-func (m *formulaMockRepo) Complete(ctx context.Context, id uuid.UUID, completedAt time.Time, ev domain.EventEnvelope) error {
+func (m *formulaMockRepo) Complete(ctx context.Context, id uuid.UUID, completedAt, previousUpdatedAt time.Time, ev domain.EventEnvelope) error {
 	a, ok := m.appraisals[id]
 	if !ok {
 		return domain.ErrNotFound
