@@ -298,25 +298,9 @@ func (s *appraisalService) ApplyApartmentCalculation(ctx context.Context, apprai
 	prevUpdatedAt := a.UpdatedAt
 	a.UpdatedAt = time.Now()
 
-	if err := s.repo.Update(ctx, a, prevUpdatedAt); err != nil {
-		if errors.Is(err, repository.ErrNotFound) {
-			return nil, domain.ErrNotFound
-		}
-		if errors.Is(err, repository.ErrConflict) {
-			slog.WarnContext(ctx, "concurrent update detected", "appraisal_id", appraisalID)
-			return nil, domain.ErrConflict
-		}
-		slog.ErrorContext(ctx, "failed to apply calculation to appraisal", "error", err, "appraisal_id", appraisalID)
-		return nil, err
-	}
-
-	// Also sync 4 comparables for reporting consistency
-	// (Clean up old comparables if any and add the 4 analogs)
-	for _, comp := range a.Comparables {
-		_ = s.repo.DeleteComparable(ctx, appraisalID, comp.ID)
-	}
+	a.Comparables = make([]domain.Comparable, 0, len(in.Analogs))
 	for i, analog := range in.Analogs {
-		compData, _ := json.Marshal(map[string]any{
+		compData, err := json.Marshal(map[string]any{
 			"analog_no":          i + 1,
 			"price_per_sqm":      analog.PricePerSqM,
 			"bargaining_percent": analog.BargainingPercent,
@@ -328,9 +312,25 @@ func (s *appraisalService) ApplyApartmentCalculation(ctx context.Context, apprai
 			"adjusted_price":     calcRes.Analogs[i].PriceAfterFloor,
 			"weight":             calcRes.Analogs[i].Weight,
 		})
-		_, _ = s.AddComparable(ctx, appraisalID, compData)
+		if err != nil {
+			return nil, err
+		}
+		a.Comparables = append(a.Comparables, domain.Comparable{
+			ID: uuid.New(), AppraisalID: appraisalID, Data: compData, CreatedAt: a.UpdatedAt,
+		})
 	}
 
-	return s.GetByID(ctx, appraisalID)
-}
+	if err := s.repo.SaveCalculation(ctx, a, prevUpdatedAt); err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return nil, domain.ErrNotFound
+		}
+		if errors.Is(err, repository.ErrConflict) {
+			slog.WarnContext(ctx, "concurrent update detected", "appraisal_id", appraisalID)
+			return nil, domain.ErrConflict
+		}
+		slog.ErrorContext(ctx, "failed to apply calculation to appraisal", "error", err, "appraisal_id", appraisalID)
+		return nil, err
+	}
 
+	return a, nil
+}

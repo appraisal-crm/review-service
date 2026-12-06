@@ -37,6 +37,9 @@ func (m *mockRepo) GetByRequestID(ctx context.Context, requestID uuid.UUID) (*do
 func (m *mockRepo) Update(ctx context.Context, a *domain.Appraisal, prev time.Time) error {
 	return m.updateFn(ctx, a, prev)
 }
+func (m *mockRepo) SaveCalculation(ctx context.Context, a *domain.Appraisal, prev time.Time) error {
+	return m.updateFn(ctx, a, prev)
+}
 func (m *mockRepo) Complete(ctx context.Context, id uuid.UUID, completedAt time.Time, ev domain.EventEnvelope) error {
 	return m.completeFn(ctx, id, completedAt, ev)
 }
@@ -58,7 +61,6 @@ func (m *mockRepo) GetFormulaConfig(ctx context.Context, id string) (*domain.Apa
 func (m *mockRepo) SaveFormulaConfig(ctx context.Context, cfg *domain.ApartmentFormulaConfig) error {
 	return nil
 }
-
 
 // stubStorage satisfies storage.ReportStorage without any I/O.
 type stubStorage struct{}
