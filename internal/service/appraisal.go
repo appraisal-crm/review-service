@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/appraisal-crm/review-service/internal/domain"
@@ -127,13 +128,25 @@ func (s *appraisalService) Complete(ctx context.Context, id uuid.UUID) (*domain.
 		return nil, domain.ErrInvalidStatus
 	}
 
+	if a.ReportS3Key == nil || !strings.HasPrefix(*a.ReportS3Key, "appraisals/"+id.String()+"/") || a.MarketValue == nil {
+		return nil, domain.ErrFileMissing
+	}
+	exists, err := s.storage.Exists(ctx, *a.ReportS3Key)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, domain.ErrFileMissing
+	}
+
+	previousUpdatedAt := a.UpdatedAt
 	completedAt := time.Now()
 	a.Status = domain.StatusCompleted
 	a.CompletedAt = &completedAt
 	a.UpdatedAt = completedAt
 	event := domain.NewReportReadyEvent(*a)
 
-	if err := s.repo.Complete(ctx, id, completedAt, event); err != nil {
+	if err := s.repo.Complete(ctx, id, completedAt, previousUpdatedAt, event); err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
 			return nil, domain.ErrNotFound
 		}
@@ -170,24 +183,61 @@ func (s *appraisalService) UploadReport(ctx context.Context, id uuid.UUID, filen
 		return nil, err
 	}
 
+	return &ReportUploadResult{S3Key: key, UploadURL: uploadURL}, nil
+}
+
+func (s *appraisalService) ConfirmReport(ctx context.Context, id uuid.UUID, key string) error {
+	if !strings.HasPrefix(key, "appraisals/"+id.String()+"/") {
+		return domain.ErrFileMissing
+	}
+	a, err := s.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if a.Status != domain.StatusInProgress {
+		return domain.ErrInvalidStatus
+	}
+	exists, err := s.storage.Exists(ctx, key)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return domain.ErrFileMissing
+	}
+	if a.ReportS3Key != nil && *a.ReportS3Key == key {
+		return nil
+	}
 	a.ReportS3Key = &key
 	prevUpdatedAt := a.UpdatedAt
 	a.UpdatedAt = time.Now()
-	// Optimistic lock also guards the frozen rule: Complete bumps updated_at, so a
-	// concurrent completion turns this into ErrConflict instead of a silent write.
 	if err := s.repo.Update(ctx, a, prevUpdatedAt); err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
-			return nil, domain.ErrNotFound
+			return domain.ErrNotFound
 		}
 		if errors.Is(err, repository.ErrConflict) {
-			slog.WarnContext(ctx, "concurrent update detected", "appraisal_id", id)
-			return nil, domain.ErrConflict
+			return domain.ErrConflict
 		}
-		slog.ErrorContext(ctx, "failed to store report key", "error", err, "appraisal_id", id)
-		return nil, err
+		return err
 	}
-	slog.InfoContext(ctx, "report registered", "appraisal_id", id, "s3_key", key)
-	return &ReportUploadResult{S3Key: key, UploadURL: uploadURL}, nil
+	return nil
+}
+
+func (s *appraisalService) ReportDownload(ctx context.Context, requestID uuid.UUID) (string, error) {
+	a, err := s.GetByRequestID(ctx, requestID)
+	if err != nil {
+		return "", err
+	}
+	if a.Status != domain.StatusCompleted || a.ReportS3Key == nil {
+		return "", domain.ErrNotFound
+	}
+	exists, err := s.storage.Exists(ctx, *a.ReportS3Key)
+	if err != nil {
+		return "", err
+	}
+	if !exists {
+		return "", domain.ErrNotFound
+	}
+	return s.storage.PresignDownload(ctx, *a.ReportS3Key)
 }
 
 func (s *appraisalService) AddComparable(ctx context.Context, id uuid.UUID, data json.RawMessage) (*domain.Comparable, error) {

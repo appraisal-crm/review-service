@@ -10,3 +10,5 @@ var (
 	ErrInvalidStatus = errors.New("invalid status transition")        // → 422
 	ErrConflict      = errors.New("concurrent modification conflict") // → 409 (optimistic lock)
 )
+
+var ErrFileMissing = errors.New("file upload not confirmed")

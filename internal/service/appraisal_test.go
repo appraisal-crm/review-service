@@ -40,7 +40,7 @@ func (m *mockRepo) Update(ctx context.Context, a *domain.Appraisal, prev time.Ti
 func (m *mockRepo) SaveCalculation(ctx context.Context, a *domain.Appraisal, prev time.Time) error {
 	return m.updateFn(ctx, a, prev)
 }
-func (m *mockRepo) Complete(ctx context.Context, id uuid.UUID, completedAt time.Time, ev domain.EventEnvelope) error {
+func (m *mockRepo) Complete(ctx context.Context, id uuid.UUID, completedAt, previousUpdatedAt time.Time, ev domain.EventEnvelope) error {
 	return m.completeFn(ctx, id, completedAt, ev)
 }
 func (m *mockRepo) AddComparable(ctx context.Context, comp *domain.Comparable) error {
@@ -65,7 +65,13 @@ func (m *mockRepo) SaveFormulaConfig(ctx context.Context, cfg *domain.ApartmentF
 // stubStorage satisfies storage.ReportStorage without any I/O.
 type stubStorage struct{}
 
-func (stubStorage) KeyFor(id uuid.UUID, filename string) string { return "key/" + filename }
+func (stubStorage) KeyFor(id uuid.UUID, filename string) string {
+	return "appraisals/" + id.String() + "/" + filename
+}
+func (stubStorage) Exists(context.Context, string) (bool, error) { return true, nil }
+func (stubStorage) PresignDownload(_ context.Context, key string) (string, error) {
+	return "https://download/" + key, nil
+}
 func (stubStorage) PresignUpload(_ context.Context, key string) (string, error) {
 	return "https://upload/" + key, nil
 }
@@ -147,7 +153,9 @@ func TestComplete(t *testing.T) {
 					if tt.getErr != nil {
 						return nil, tt.getErr
 					}
-					return &domain.Appraisal{ID: id, RequestID: uuid.New(), Status: tt.current}, nil
+					reportKey := "appraisals/" + id.String() + "/report.pdf"
+					value := "100.00"
+					return &domain.Appraisal{ID: id, RequestID: uuid.New(), Status: tt.current, ReportS3Key: &reportKey, MarketValue: &value}, nil
 				},
 			}
 			if tt.completeFn != nil {
@@ -164,6 +172,14 @@ func TestComplete(t *testing.T) {
 			require.NotNil(t, out.CompletedAt)
 		})
 	}
+}
+
+func TestCompleteRequiresReport(t *testing.T) {
+	svc := NewAppraisalService(&mockRepo{getFn: func(context.Context, uuid.UUID) (*domain.Appraisal, error) {
+		return &domain.Appraisal{Status: domain.StatusInProgress}, nil
+	}}, stubStorage{})
+	_, err := svc.Complete(context.Background(), uuid.New())
+	require.ErrorIs(t, err, domain.ErrFileMissing)
 }
 
 func TestUpdateAppliesFields(t *testing.T) {
@@ -237,12 +253,14 @@ func TestUploadReportSuccess(t *testing.T) {
 		},
 	}
 	svc := NewAppraisalService(repo, stubStorage{})
-	res, err := svc.UploadReport(context.Background(), uuid.New(), "report.pdf")
+	id := uuid.New()
+	res, err := svc.UploadReport(context.Background(), id, "report.pdf")
 	require.NoError(t, err)
+	require.Nil(t, savedKey)
+	require.NoError(t, svc.ConfirmReport(context.Background(), id, res.S3Key))
 	require.NotNil(t, savedKey)
-	assert.Equal(t, "key/report.pdf", *savedKey)
-	assert.Equal(t, "key/report.pdf", res.S3Key)
-	assert.Equal(t, "https://upload/key/report.pdf", res.UploadURL)
+	assert.Equal(t, "appraisals/"+id.String()+"/report.pdf", *savedKey)
+	assert.Equal(t, "https://upload/"+*savedKey, res.UploadURL)
 }
 
 func TestAddComparableRejectsCompleted(t *testing.T) {

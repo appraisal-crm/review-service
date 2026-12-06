@@ -2,37 +2,81 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"path"
+	"strings"
+	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/google/uuid"
 )
 
-// ReportStorage abstracts object storage for appraisal reports. The real backend
-// is S3 (Yandex Cloud); StubStorage stands in until the SDK/credentials are wired.
-// Hiding it behind an interface means the service never changes when we swap it.
 type ReportStorage interface {
-	// KeyFor builds the object key for the report of an appraisal.
-	KeyFor(appraisalID uuid.UUID, filename string) string
-	// PresignUpload returns a URL the client can PUT the report bytes to.
+	KeyFor(id uuid.UUID, filename string) string
 	PresignUpload(ctx context.Context, key string) (string, error)
+	Exists(ctx context.Context, key string) (bool, error)
+	PresignDownload(ctx context.Context, key string) (string, error)
 }
 
-// StubStorage produces deterministic keys and a fake upload URL. No network I/O.
-type StubStorage struct {
-	endpoint string
-	bucket   string
+type CloudStorage struct {
+	server *s3.Client
+	public *s3.PresignClient
+	bucket string
 }
 
-func NewStubStorage(endpoint, bucket string) *StubStorage {
-	return &StubStorage{endpoint: endpoint, bucket: bucket}
+func New(ctx context.Context, endpoint, publicEndpoint, region, bucket string) (*CloudStorage, error) {
+	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+	if err != nil {
+		return nil, err
+	}
+	client := func(base string) *s3.Client {
+		return s3.NewFromConfig(cfg, func(opts *s3.Options) {
+			opts.BaseEndpoint = aws.String(base)
+			opts.UsePathStyle = true
+			opts.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		})
+	}
+	return &CloudStorage{server: client(endpoint), public: s3.NewPresignClient(client(publicEndpoint)), bucket: bucket}, nil
 }
 
-// KeyFor namespaces objects per appraisal and adds a random prefix so two files
-// with the same name never collide: appraisals/<id>/<random>-<filename>.
-func (s *StubStorage) KeyFor(appraisalID uuid.UUID, filename string) string {
-	return fmt.Sprintf("appraisals/%s/%s-%s", appraisalID, uuid.NewString(), filename)
+func (s *CloudStorage) KeyFor(id uuid.UUID, filename string) string {
+	name := path.Base(strings.ReplaceAll(filename, "\\", "/"))
+	return fmt.Sprintf("appraisals/%s/%s-%s", id, uuid.NewString(), name)
 }
 
-func (s *StubStorage) PresignUpload(_ context.Context, key string) (string, error) {
-	return fmt.Sprintf("%s/%s/%s?stub-presigned=true", s.endpoint, s.bucket, key), nil
+func (s *CloudStorage) PresignUpload(ctx context.Context, key string) (string, error) {
+	req, err := s.public.PresignPutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String(s.bucket), Key: aws.String(key), IfNoneMatch: aws.String("*"),
+	}, s3.WithPresignExpires(10*time.Minute))
+	if err != nil {
+		return "", err
+	}
+	return req.URL, nil
+}
+
+func (s *CloudStorage) Exists(ctx context.Context, key string) (bool, error) {
+	result, err := s.server.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)})
+	if err != nil {
+		var response *smithyhttp.ResponseError
+		if errors.As(err, &response) && response.HTTPStatusCode() == http.StatusNotFound {
+			return false, nil
+		}
+		return false, err
+	}
+	return aws.ToInt64(result.ContentLength) > 0, nil
+}
+
+func (s *CloudStorage) PresignDownload(ctx context.Context, key string) (string, error) {
+	req, err := s.public.PresignGetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(s.bucket), Key: aws.String(key), ResponseContentDisposition: aws.String("attachment"),
+	}, s3.WithPresignExpires(2*time.Minute))
+	if err != nil {
+		return "", err
+	}
+	return req.URL, nil
 }
