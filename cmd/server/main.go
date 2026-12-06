@@ -115,6 +115,22 @@ func main() {
 	}()
 	slog.Info("kafka consumer started", "topic", cfg.KafkaRequestTopic, "group", cfg.KafkaConsumerGroup)
 
+	router.Get("/ready", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		for _, reader := range []*kafka.Consumer{consumer} {
+			if reader.Degraded() {
+				http.Error(w, "event consumer is retrying", http.StatusServiceUnavailable)
+				return
+			}
+		}
+		if db.Ping(ctx) != nil || rdb.Ping(ctx).Err() != nil {
+			http.Error(w, "data dependencies unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
 	errCh := make(chan error, 1)
 	go func() {
 		slog.Info("starting server", "addr", addr)

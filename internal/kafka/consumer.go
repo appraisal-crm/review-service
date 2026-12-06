@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"sync/atomic"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/segmentio/kafka-go"
@@ -44,9 +46,10 @@ type statusChangedData struct {
 // appraisal status. Delivery is at-least-once: it dedups by event_id (Redis) and
 // commits offsets only after a message is fully handled.
 type Consumer struct {
-	reader *kafka.Reader
-	dedup  Deduplicator
-	svc    AppraisalCreator
+	degraded atomic.Bool
+	reader   *kafka.Reader
+	dedup    Deduplicator
+	svc      AppraisalCreator
 }
 
 func NewConsumer(brokers []string, groupID, topic string, dedup Deduplicator, svc AppraisalCreator) *Consumer {
@@ -61,38 +64,50 @@ func NewConsumer(brokers []string, groupID, topic string, dedup Deduplicator, sv
 	}
 }
 
-// Run consumes until ctx is cancelled. A processing failure (Redis/DB down) stops
-// the loop with the error so the uncommitted offset redelivers on the next start.
-// Blocking; call it in a goroutine.
+// Run retries transient fetch, processing and commit errors in place. In
+// particular, it does not fetch another message while a delivery is pending.
 func (c *Consumer) Run(ctx context.Context) error {
-	for {
-		m, err := c.reader.FetchMessage(ctx)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil // shutting down
-			}
+	for ctx.Err() == nil {
+		var m kafka.Message
+		if !c.retry(ctx, "fetch", func() error {
+			var err error
+			m, err = c.reader.FetchMessage(ctx)
 			return err
+		}) {
+			break
 		}
-		if err := c.process(ctx, m); err != nil {
-			slog.ErrorContext(ctx, "consumer stopping after processing error", "error", err)
-			return err
+		if !c.retry(ctx, "process", func() error { return c.process(ctx, m) }) {
+			break
 		}
-		if err := c.reader.CommitMessages(ctx, m); err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return err
+		if !c.retry(ctx, "commit", func() error { return c.reader.CommitMessages(ctx, m) }) {
+			break
 		}
+		c.degraded.Store(false)
 	}
+	return nil
 }
 
-// process returns a non-nil error only for transient failures that must NOT be
-// committed. Malformed or irrelevant messages return nil so they are committed
-// and skipped.
-//
-// Order matters: check-dup → create → mark. A crash before the mark redelivers
-// the event and the create is a no-op (request_id UNIQUE); marking first would
-// make a crash between mark and offset commit drop the event forever.
+func (c *Consumer) retry(ctx context.Context, operation string, fn func() error) bool {
+	delay := time.Second
+	for ctx.Err() == nil {
+		if err := fn(); err == nil {
+			return true
+		} else if ctx.Err() == nil {
+			c.degraded.Store(true)
+			slog.WarnContext(ctx, "retrying Kafka operation", "operation", operation, "error", err, "delay", delay)
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+		delay = min(2*delay, 30*time.Second)
+	}
+	return false
+}
+
 func (c *Consumer) process(ctx context.Context, m kafka.Message) error {
 	var env inboundEnvelope
 	if err := json.Unmarshal(m.Value, &env); err != nil {
@@ -104,6 +119,11 @@ func (c *Consumer) process(ctx context.Context, m kafka.Message) error {
 	}
 	if env.EventID == uuid.Nil {
 		slog.WarnContext(ctx, "skipping event without event_id", "offset", m.Offset)
+		return nil
+	}
+
+	if env.RequestID == uuid.Nil {
+		slog.WarnContext(ctx, "skipping event without request_id", "offset", m.Offset)
 		return nil
 	}
 
@@ -135,6 +155,11 @@ func (c *Consumer) process(ctx context.Context, m kafka.Message) error {
 		return err
 	}
 	return nil
+}
+
+// Degraded reports whether the last delivery is being retried.
+func (c *Consumer) Degraded() bool {
+	return c.degraded.Load()
 }
 
 func (c *Consumer) Close() error {
