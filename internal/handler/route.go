@@ -10,7 +10,7 @@ import (
 	httpSwagger "github.com/swaggo/http-swagger"
 )
 
-func NewRouter(svc service.AppraisalService, jwks keyfunc.Keyfunc, allowedOrigins []string) *chi.Mux {
+func NewRouter(svc service.AppraisalService, jwks keyfunc.Keyfunc, allowedOrigins []string, requestServiceURL string) *chi.Mux {
 	r := chi.NewRouter()
 
 	r.Use(cors.Handler(cors.Options{
@@ -26,8 +26,11 @@ func NewRouter(svc service.AppraisalService, jwks keyfunc.Keyfunc, allowedOrigin
 	r.Get("/health", Health)
 	r.Get("/swagger/*", httpSwagger.WrapHandler)
 
-	// Authenticated. Appraisal work is internal: appraiser and admin only —
-	// clients never talk to review-service directly.
+	clientReports := newAppraisalHandler(svc)
+	r.With(middleware.Auth(jwks), middleware.RequireRoles("client")).
+		Get("/reports/{id}", clientReports.reportDownload(requestServiceURL))
+
+	// Appraisal work is restricted to appraiser and admin.
 	r.Group(func(r chi.Router) {
 		r.Use(middleware.Auth(jwks))
 		r.Use(middleware.RequireRoles("appraiser", "admin"))
@@ -41,6 +44,7 @@ func NewRouter(svc service.AppraisalService, jwks keyfunc.Keyfunc, allowedOrigin
 		r.Post("/appraisals/{id}/comparables", ah.AddComparable)
 		r.Delete("/appraisals/{id}/comparables/{comparableID}", ah.DeleteComparable)
 		r.Post("/appraisals/{id}/report", ah.UploadReport)
+		r.Post("/appraisals/{id}/report/confirm", ah.ConfirmReport)
 		r.Post("/appraisals/{id}/complete", ah.Complete)
 
 		// Calculation endpoints

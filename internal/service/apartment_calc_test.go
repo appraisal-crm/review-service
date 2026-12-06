@@ -51,7 +51,12 @@ func (m *formulaMockRepo) Update(ctx context.Context, a *domain.Appraisal, prev 
 	return nil
 }
 
-func (m *formulaMockRepo) Complete(ctx context.Context, id uuid.UUID, completedAt time.Time, ev domain.EventEnvelope) error {
+func (m *formulaMockRepo) SaveCalculation(ctx context.Context, a *domain.Appraisal, prev time.Time) error {
+	m.comparables[a.ID] = a.Comparables
+	return m.Update(ctx, a, prev)
+}
+
+func (m *formulaMockRepo) Complete(ctx context.Context, id uuid.UUID, completedAt, previousUpdatedAt time.Time, ev domain.EventEnvelope) error {
 	a, ok := m.appraisals[id]
 	if !ok {
 		return domain.ErrNotFound
@@ -292,7 +297,7 @@ func TestCalculateApartment_StepByStepMath(t *testing.T) {
 				PricePerSqM:       100000,
 				BargainingPercent: 5.0,
 				Area:              50.0,
-				District:          "Центральный", // 120,000 => k1 = 1.0
+				District:          "Центральный",        // 120,000 => k1 = 1.0
 				Condition:         domain.ConditionGood, // Good vs Good => k3 = 1.0
 				RepairClassID:     "class_2",
 				Floor:             domain.FloorMiddle, // Middle vs Middle => k4 = 1.0

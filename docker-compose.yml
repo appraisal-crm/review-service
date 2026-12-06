@@ -59,6 +59,12 @@ services:
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-appraisal}:${POSTGRES_PASSWORD:-appraisal}@postgres:5432/${POSTGRES_DB:-review_db}?sslmode=disable
       JWKS_URL: http://keycloak:8080/realms/appraisal/protocol/openid-connect/certs
+      REQUEST_SERVICE_URL: http://request-service:8080
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://object-storage:9000}
+      S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://localhost:9000}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-appraisal-local}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-appraisal-local-secret}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-*}
       KAFKA_BROKERS: kafka:9092
       KAFKA_CONSUMER_GROUP: review-service

@@ -34,9 +34,12 @@ type AppraisalRepository interface {
 	// status). prevUpdatedAt is the optimistic-lock guard.
 	Update(ctx context.Context, a *domain.Appraisal, prevUpdatedAt time.Time) error
 
+	// SaveCalculation replaces the valuation and comparables in one transaction.
+	SaveCalculation(ctx context.Context, a *domain.Appraisal, prevUpdatedAt time.Time) error
+
 	// Complete flips status in_progress→completed and writes the event to the
 	// outbox in the SAME transaction. completedAt is also the new updated_at.
-	Complete(ctx context.Context, id uuid.UUID, completedAt time.Time, event domain.EventEnvelope) error
+	Complete(ctx context.Context, id uuid.UUID, completedAt, previousUpdatedAt time.Time, event domain.EventEnvelope) error
 
 	// AddComparable inserts a comparable, guarded in SQL so it cannot attach to a
 	// completed appraisal: 0 rows → ErrNotFound (no appraisal) or ErrConflict
@@ -52,4 +55,3 @@ type AppraisalRepository interface {
 	GetFormulaConfig(ctx context.Context, id string) (*domain.ApartmentFormulaConfig, error)
 	SaveFormulaConfig(ctx context.Context, cfg *domain.ApartmentFormulaConfig) error
 }
-

@@ -127,7 +127,40 @@ func (r *postgresRepository) Update(ctx context.Context, a *domain.Appraisal, pr
 	return nil
 }
 
-func (r *postgresRepository) Complete(ctx context.Context, id uuid.UUID, completedAt time.Time, event domain.EventEnvelope) error {
+func (r *postgresRepository) SaveCalculation(ctx context.Context, a *domain.Appraisal, prevUpdatedAt time.Time) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	tag, err := tx.Exec(ctx, `
+		UPDATE appraisals
+		SET market_value = $1, calculation_data = $2, updated_at = $3
+		WHERE id = $4 AND updated_at = $5 AND status = $6
+	`, a.MarketValue, a.CalculationData, a.UpdatedAt, a.ID, prevUpdatedAt, domain.StatusInProgress)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return notFoundOrConflict(ctx, tx, a.ID)
+	}
+
+	if _, err := tx.Exec(ctx, "DELETE FROM comparables WHERE appraisal_id = $1", a.ID); err != nil {
+		return err
+	}
+	for _, comp := range a.Comparables {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO comparables (id, appraisal_id, data, created_at)
+			VALUES ($1, $2, $3, $4)
+		`, comp.ID, a.ID, comp.Data, comp.CreatedAt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+func (r *postgresRepository) Complete(ctx context.Context, id uuid.UUID, completedAt, previousUpdatedAt time.Time, event domain.EventEnvelope) error {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -139,8 +172,8 @@ func (r *postgresRepository) Complete(ctx context.Context, id uuid.UUID, complet
 	tag, err := tx.Exec(ctx, `
 		UPDATE appraisals
 		SET status = $1, completed_at = $2, updated_at = $2
-		WHERE id = $3 AND status = $4
-	`, domain.StatusCompleted, completedAt, id, domain.StatusInProgress)
+		WHERE id = $3 AND status = $4 AND updated_at = $5
+	`, domain.StatusCompleted, completedAt, id, domain.StatusInProgress, previousUpdatedAt)
 	if err != nil {
 		return err
 	}
@@ -294,8 +327,14 @@ func (r *postgresRepository) SaveFormulaConfig(ctx context.Context, cfg *domain.
 // notFoundOrConflict disambiguates a 0-row UPDATE: missing row → ErrNotFound,
 // otherwise a concurrent modification → ErrConflict.
 func (r *postgresRepository) notFoundOrConflict(ctx context.Context, id uuid.UUID) error {
+	return notFoundOrConflict(ctx, r.db, id)
+}
+
+func notFoundOrConflict(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, id uuid.UUID) error {
 	var exists bool
-	if err := r.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM appraisals WHERE id = $1)", id).Scan(&exists); err != nil {
+	if err := db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM appraisals WHERE id = $1)", id).Scan(&exists); err != nil {
 		return err
 	}
 	if !exists {
@@ -303,4 +342,3 @@ func (r *postgresRepository) notFoundOrConflict(ctx context.Context, id uuid.UUI
 	}
 	return ErrConflict
 }
-
